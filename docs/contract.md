@@ -31,8 +31,11 @@
   - `MATCH` → `Claude-Chrome 保护出口`
 - **用途**：上层 switcher 通过 `socks5h://127.0.0.1:7896` 访问 `https://www.cloudflare.com/cdn-cgi/trace`（兜底 `1.1.1.1/cdn-cgi/trace` / `api.ipify.org`）和 `https://api6.ipify.org`，以 **0 Anthropic 请求** 精准验证真实出站 IPv4、地区与 IPv6 阻断状态。
 
-## 4. 防直连双保险与 Clash Party UI 联动
+## 4. TUN、DNS 与防直连双保险（详见 `docs/tun-and-dns.md`）
 
+- **TUN + DNS 基线**：
+  - `find-process-mode: strict`、`tun`（`gvisor` + `auto-route: true` + `dns-hijack: [any:53]`）、`ipv6: false`；
+  - `dns.enhanced-mode: fake-ip`、`dns.fake-ip-range: 198.18.128.1/17`、Anthropic 6 个域名 DoH 经 `nameserver-policy` 绑定 `#Claude-Chrome 保护出口`；
 - **Clash Party MCP（推荐开启）**：
   - `mihomo-party/config.yaml` 中的 `mcpEnabled: true`、`mcpPort`（默认 `28765`）、`mcpToken`；
   - Switcher 优先通过 MCP `mihomoChangeProxy` 切策略组（UI 实时刷新高亮），失败回落 Mihomo 底层 IPC（macOS Unix Socket / Windows Named Pipe）。

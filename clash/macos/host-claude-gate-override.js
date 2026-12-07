@@ -1,34 +1,80 @@
 // Claude Network Guard — Clash Party JavaScript Override (macOS)
 // Generic & sanitized: works with ANY Clash subscription without hardcoding personal node names.
 // Preserves optional VM groups ('VM 保护出口', 'VM Claude 门禁', 127.0.0.1:7895) if already present.
+//
+// Guarantees:
+// 1. Enforces find-process-mode=strict, TUN baseline (gvisor, auto-route, dns-hijack), IPv6 off,
+//    Fake-IP DNS (198.18.128.1/17) with Anthropic DoH pinned to 'Claude-Chrome 保护出口', and TLS sniffer.
+// 2. Ensures zero-DIRECT protected selectors ('宿主机出口', 'Codex 出口', 'Gemini 出口',
+//    'Claude-Chrome 保护出口') and kill-switch '宿主机 Claude 门禁' (['Claude-Chrome 保护出口', 'REJECT']).
+// 3. Routes Anthropic/Claude domains, CIDRs, and macOS Claude.app / claude-code through
+//    '宿主机 Claude 门禁'; keeps Chrome non-Claude tabs on 'Claude-Chrome 保护出口';
+//    routes domestic apps/domains DIRECT and blocks WeChat/WeMeet public IPv6 to prevent freezes.
+// 4. Adds isolated local SOCKS5 egress probe 127.0.0.1:7896 (sub-rule 'host-claude-egress').
 function main(config) {
+  const HOST_EXIT = '宿主机出口';
+  const CODEX_EXIT = 'Codex 出口';
+  const GEMINI_EXIT = 'Gemini 出口';
   const EXIT_GROUP = 'Claude-Chrome 保护出口';
   const GATE_GROUP = '宿主机 Claude 门禁';
   const PROBE_PORT = 7896;
 
-  // 1. Disable IPv6 + align Fake-IP range + enable TLS SNI sniffer
-  config['ipv6'] = false;
-  if (!config['dns'] || typeof config['dns'] !== 'object') {
-    config['dns'] = {};
-  }
-  config['dns']['ipv6'] = false;
-  config['dns']['fake-ip-range'] = '198.18.128.1/17';
+  const CLAUDE_DOMAINS = [
+    'claude.ai',
+    'claude.com',
+    'claude.app',
+    'anthropic.com',
+    'claudeusercontent.com',
+    'claudemcpcontent.com'
+  ];
 
-  if (!config['sniffer'] || typeof config['sniffer'] !== 'object') {
-    config['sniffer'] = {};
-  }
-  config['sniffer']['enable'] = true;
-  config['sniffer']['parse-pure-ip'] = true;
-  config['sniffer']['force-dns-mapping'] = true;
-  if (!config['sniffer']['sniff'] || typeof config['sniffer']['sniff'] !== 'object') {
-    config['sniffer']['sniff'] = {};
-  }
-  config['sniffer']['sniff']['TLS'] = Object.assign({}, config['sniffer']['sniff']['TLS'] || {}, {
-    ports: [443],
-    'override-destination': true
+  const DOMESTIC_DOMAINS = [
+    'weixin.qq.com', 'wx.qq.com', 'wxs.qq.com', 'wechat.com', 'servicewechat.com',
+    'qpic.cn', 'qlogo.cn', 'qq.com', 'gtimg.cn', 'gtimg.com', 'idqqimg.com',
+    'myqcloud.com', 'tencent.com', 'tencent-cloud.net', 'tencent-cloud.com',
+    'dnspod.cn', 'video.qq.com', 'v.qq.com', 'tencentmeeting.com',
+    'meeting.tencent.com', 'wemeet.tencent.com', 'voovmeeting.com',
+    'feishu.cn', 'feishucdn.com', 'larkoffice.com', 'dingtalk.com', 'dingtalkapps.com',
+    'wps.cn', 'kdocs.cn', 'todesk.com',
+    'bilibili.com', 'bilibili.cn', 'bilivideo.com', 'bilivideo.cn', 'hdslb.com',
+    'biliapi.net', 'biliapi.com', 'biliimg.com',
+    'douyin.com', 'douyinpic.com', 'douyinvod.com', 'iesdouyin.com', 'snssdk.com',
+    'amemv.com', 'qishui.com', 'byteimg.com', 'pstatp.com', 'toutiao.com', 'volces.com',
+    'xiaohongshu.com', 'xhscdn.com', 'xhslink.com', 'weibo.com', 'weibocdn.com', 'sinaimg.cn',
+    'zhihu.com', 'zhimg.com', 'douban.com', 'doubanio.com',
+    'taobao.com', 'tmall.com', 'tb.cn', 'alicdn.com', 'aliyun.com', 'aliyuncs.com',
+    'goofish.com', 'xianyu.mobi', 'pinduoduo.com', 'yangkeduo.com', 'pddpic.com',
+    'jd.com', '360buyimg.com', 'jd.hk', 'alipay.com', 'alipayobjects.com',
+    'meituan.com', 'meituan.net', 'dianping.com', 'dpfile.com', 'smzdm.com', 'vip.com',
+    'amap.com', 'autonavi.com', 'gaode.com', '12306.cn', 'ctrip.com', 'qunar.com',
+    'didiglobal.com', 'udache.com', 'sf-express.com', 'cainiao.com', 'gov.cn',
+    '10jqka.com.cn', 'thsi.cn', 'eastmoney.com',
+    'icbc.com.cn', 'cmbchina.com', 'abchina.com', 'ccb.com', 'boc.cn',
+    'bankcomm.com', 'pingan.com', 'unionpay.com', '95516.com',
+    'baidu.com', 'bdstatic.com', 'bdimg.com', 'baidustatic.com', 'baidubce.com',
+    'gitee.com', 'gitee.io', 'oschina.net', 'csdn.net', 'csdnimg.cn', 'juejin.cn',
+    '163.com', '126.com', '126.net', '127.net',
+    'iqiyi.com', 'youku.com', 'mgtv.com',
+    'mi.com', 'xiaomi.com', 'huawei.com', 'vmall.com', 'apple.com.cn', 'icloud.com.cn'
+  ];
+
+  // 1. Core process matching, IPv6 off, TUN baseline, DNS anti-leak & Sniffer
+  config['ipv6'] = false;
+  config['find-process-mode'] = 'strict';
+
+  const prevTun = (config['tun'] && typeof config['tun'] === 'object') ? config['tun'] : {};
+  config['tun'] = Object.assign({}, prevTun, {
+    enable: typeof prevTun['enable'] === 'boolean' ? prevTun['enable'] : true,
+    stack: prevTun['stack'] || 'gvisor',
+    'auto-route': true,
+    'auto-redirect': false,
+    'auto-detect-interface': true,
+    'dns-hijack': ['any:53'],
+    mtu: prevTun['mtu'] || 1500,
+    device: prevTun['device'] || 'utun198'
   });
 
-  // 2. Deduplicate existing proxy-groups while preserving user's own subscription groups
+  // 2. Deduplicate existing proxy-groups while preserving user's own subscription & optional VM groups
   const rawGroups = Array.isArray(config['proxy-groups']) ? config['proxy-groups'] : [];
   const seenNames = new Set();
   const groups = [];
@@ -41,30 +87,34 @@ function main(config) {
   const allProxies = Array.isArray(config['proxies']) ? config['proxies'] : [];
   const validProxyNames = allProxies.map(p => p && p.name).filter(Boolean);
   const directTokens = new Set(['DIRECT', '🎯 本地直连', '🎯 全球直连']);
+  const managedGroupNames = new Set([HOST_EXIT, CODEX_EXIT, GEMINI_EXIT, EXIT_GROUP, GATE_GROUP]);
 
-  const primaryCandidateNames = ['宿主机出口', '🔰 节点选择', 'Proxy', 'PROXY', '节点选择'];
+  const primaryCandidateNames = [HOST_EXIT, '🔰 节点选择', 'Proxy', 'PROXY', '节点选择'];
   const primary = groups.find(g => primaryCandidateNames.includes(g.name) && Array.isArray(g.proxies));
   const baseChoices = (primary ? primary.proxies : validProxyNames).filter(
-    n => n && !directTokens.has(n) && n !== 'REJECT' && n !== 'REJECT-DROP' && n !== EXIT_GROUP && n !== GATE_GROUP
+    n => n && !directTokens.has(n) && n !== 'REJECT' && n !== 'REJECT-DROP' && !managedGroupNames.has(n)
   );
+  const fallbackChoices = baseChoices.length ? [...baseChoices] : ['REJECT'];
 
-  let exitGroup = groups.find(g => g.name === EXIT_GROUP);
-  if (!exitGroup) {
-    exitGroup = {
-      name: EXIT_GROUP,
-      type: 'select',
-      proxies: baseChoices.length ? [...baseChoices] : ['REJECT'],
-      'empty-fallback': 'REJECT'
-    };
-    groups.unshift(exitGroup);
-  } else {
-    if (Array.isArray(exitGroup.proxies)) {
-      exitGroup.proxies = exitGroup.proxies.filter(n => n && !directTokens.has(n));
+  for (const gName of [HOST_EXIT, CODEX_EXIT, GEMINI_EXIT, EXIT_GROUP]) {
+    let grp = groups.find(g => g.name === gName);
+    if (!grp) {
+      grp = {
+        name: gName,
+        type: 'select',
+        proxies: [...fallbackChoices],
+        'empty-fallback': 'REJECT'
+      };
+      groups.unshift(grp);
+    } else {
+      if (Array.isArray(grp.proxies)) {
+        grp.proxies = grp.proxies.filter(n => n && !directTokens.has(n));
+      }
+      if (!Array.isArray(grp.proxies) || grp.proxies.length === 0) {
+        grp.proxies = [...fallbackChoices];
+      }
+      grp['empty-fallback'] = 'REJECT';
     }
-    if (!Array.isArray(exitGroup.proxies) || exitGroup.proxies.length === 0) {
-      exitGroup.proxies = baseChoices.length ? [...baseChoices] : ['REJECT'];
-    }
-    exitGroup['empty-fallback'] = 'REJECT';
   }
 
   const gateGroupObj = {
@@ -81,7 +131,7 @@ function main(config) {
     groups.splice(exitIdx >= 0 ? exitIdx + 1 : 0, 0, gateGroupObj);
   }
 
-  const noDirectGroups = new Set([EXIT_GROUP, '宿主机出口', 'VM 保护出口', 'Codex 出口', 'Gemini 出口']);
+  const noDirectGroups = new Set([HOST_EXIT, CODEX_EXIT, GEMINI_EXIT, EXIT_GROUP, 'VM 保护出口']);
   for (const g of groups) {
     if (g.name !== 'GLOBAL') {
       g['empty-fallback'] = 'REJECT';
@@ -92,55 +142,142 @@ function main(config) {
   }
   config['proxy-groups'] = groups;
 
-  // 3. Inject hardened macOS Claude Gate & Chrome routing rules at the top (deduplicated)
+  // 3. Anti-DNS-leak Fake-IP configuration (pinned Anthropic DoH + domestic DNS split)
+  const prevDns = (config['dns'] && typeof config['dns'] === 'object') ? config['dns'] : {};
+  const nsPolicy = Object.assign({}, prevDns['nameserver-policy'] || {});
+  for (const d of DOMESTIC_DOMAINS) {
+    nsPolicy[`+.${d}`] = ['223.5.5.5', '119.29.29.29'];
+  }
+  nsPolicy['+.local'] = ['system'];
+  nsPolicy['+.localhost'] = ['system'];
+  nsPolicy['+.home.arpa'] = ['system'];
+  for (const d of CLAUDE_DOMAINS) {
+    nsPolicy[`+.${d}`] = [
+      `https://1.1.1.1/dns-query#${EXIT_GROUP}`,
+      `https://1.0.0.1/dns-query#${EXIT_GROUP}`
+    ];
+  }
+  config['dns'] = Object.assign({}, prevDns, {
+    enable: true,
+    ipv6: false,
+    'enhanced-mode': 'fake-ip',
+    'fake-ip-range': '198.18.128.1/17',
+    'use-hosts': false,
+    'use-system-hosts': false,
+    'default-nameserver': ['223.5.5.5', '119.29.29.29'],
+    'proxy-server-nameserver': ['223.5.5.5', '119.29.29.29'],
+    nameserver: [
+      `https://1.1.1.1/dns-query#${HOST_EXIT}`,
+      `https://1.0.0.1/dns-query#${HOST_EXIT}`
+    ],
+    'nameserver-policy': nsPolicy,
+    'fake-ip-filter': [
+      '*.lan', '*.local', 'localhost.ptlogin2.qq.com',
+      'time.*.com', 'time.*.gov', 'time.*.edu.cn', 'time.*.apple.com', 'time-ios.apple.com',
+      'time1.*.com', 'time2.*.com', 'time3.*.com', 'time4.*.com', 'time5.*.com', 'time6.*.com', 'time7.*.com',
+      'ntp.*.com', 'ntp1.*.com', 'ntp2.*.com', 'ntp3.*.com', 'ntp4.*.com', 'ntp5.*.com', 'ntp6.*.com', 'ntp7.*.com',
+      '*.time.edu.cn', '*.ntp.org.cn', '+.pool.ntp.org', '+.market.xiaomi.com'
+    ]
+  });
+
+  // 4. Sniffer
+  const prevSniffer = (config['sniffer'] && typeof config['sniffer'] === 'object') ? config['sniffer'] : {};
+  const prevSniff = (prevSniffer['sniff'] && typeof prevSniffer['sniff'] === 'object') ? prevSniffer['sniff'] : {};
+  config['sniffer'] = Object.assign({}, prevSniffer, {
+    enable: true,
+    'parse-pure-ip': true,
+    'force-dns-mapping': true,
+    'override-destination': false,
+    sniff: Object.assign({}, prevSniff, {
+      HTTP: { ports: [80, 443], 'override-destination': false },
+      TLS: { ports: [443], 'override-destination': true }
+    }),
+    'skip-domain': ['+.push.apple.com'],
+    'skip-dst-address': [
+      '91.105.192.0/23', '91.108.4.0/22', '91.108.8.0/21', '91.108.16.0/21',
+      '91.108.56.0/22', '95.161.64.0/20', '149.154.160.0/20', '185.76.151.0/24',
+      '2001:67c:4e8::/48', '2001:b28:f23c::/47', '2001:b28:f23f::/48', '2a0a:f280:203::/48'
+    ]
+  });
+
+  // 5. Hardened macOS routing rules
   const managedPrefixRules = [
-    `DOMAIN-SUFFIX,claude.ai,${GATE_GROUP}`,
-    `DOMAIN-SUFFIX,claude.com,${GATE_GROUP}`,
-    `DOMAIN-SUFFIX,claude.app,${GATE_GROUP}`,
-    `DOMAIN-SUFFIX,anthropic.com,${GATE_GROUP}`,
-    `DOMAIN-SUFFIX,claudeusercontent.com,${GATE_GROUP}`,
-    `DOMAIN-SUFFIX,claudemcpcontent.com,${GATE_GROUP}`,
+    'PROCESS-NAME-REGEX,(?i)^firefox$,DIRECT',
+    ...CLAUDE_DOMAINS.map(d => `DOMAIN-SUFFIX,${d},${GATE_GROUP}`),
     `IP-CIDR,160.79.104.0/23,${GATE_GROUP},no-resolve`,
     `IP-CIDR,198.18.1.0/27,${GATE_GROUP},no-resolve`,
     'IP-CIDR6,fd7a:115c:a1de:1::/64,REJECT,no-resolve',
+    'DOMAIN-SUFFIX,localhost,DIRECT',
+    'DOMAIN-SUFFIX,local,DIRECT',
+    'DOMAIN-SUFFIX,home.arpa,DIRECT',
+    'IP-CIDR,127.0.0.0/8,DIRECT,no-resolve',
+    'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
+    'IP-CIDR,172.16.0.0/12,DIRECT,no-resolve',
+    'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
+    'IP-CIDR,169.254.0.0/16,DIRECT,no-resolve',
+    'IP-CIDR6,::1/128,DIRECT,no-resolve',
+    'IP-CIDR6,fe80::/10,DIRECT,no-resolve',
+    'IP-CIDR6,fc00::/7,DIRECT,no-resolve',
     `PROCESS-NAME-REGEX,^Claude( Helper.*)?$,${GATE_GROUP}`,
     `PROCESS-NAME,claude,${GATE_GROUP}`,
     `PROCESS-PATH-REGEX,^(/Users/[^/]+)?/Applications/Claude[.]app/.*$,${GATE_GROUP}`,
     `PROCESS-PATH-REGEX,.*/Application Support/Claude/claude-code(-spare)?/.*$,${GATE_GROUP}`,
     `PROCESS-NAME-REGEX,^Google Chrome.*$,${EXIT_GROUP}`,
-    `PROCESS-PATH-REGEX,^(/Users/[^/]+)?/Applications/Google Chrome[.]app/.*$,${EXIT_GROUP}`
+    `PROCESS-PATH-REGEX,^(/Users/[^/]+)?/Applications/Google Chrome[.]app/.*$,${EXIT_GROUP}`,
+    `PROCESS-NAME-REGEX,(?i)^Gemini.*$,${GEMINI_EXIT}`,
+    `PROCESS-NAME-REGEX,(?i)^(ChatGPT|Codex).*$,${CODEX_EXIT}`,
+    'AND,((IP-CIDR6,2000::/3,no-resolve),(PROCESS-NAME-REGEX,(?i)^(WeChat|Weixin|WeApp).*$)),REJECT',
+    'AND,((IP-CIDR6,2000::/3,no-resolve),(PROCESS-NAME-REGEX,(?i)^(TencentMeeting|WeMeet|xcast).*$)),REJECT',
+    'PROCESS-NAME-REGEX,(?i)^(WeChat|Weixin|WeApp).*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^(TencentMeeting|WeMeet|xcast).*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^(Feishu|Lark).*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^DingTalk.*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^ToDesk.*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^WeType.*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^QQ.*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^NeteaseMusic.*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^QQMusic.*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^BaiduNetdisk.*$,DIRECT',
+    'PROCESS-NAME-REGEX,(?i)^wpsoffice.*$,DIRECT',
+    ...DOMESTIC_DOMAINS.map(d => `DOMAIN-SUFFIX,${d},DIRECT`),
+    'IP-CIDR,100.64.0.0/10,DIRECT,no-resolve',
+    'IP-CIDR,224.0.0.0/24,DIRECT,no-resolve',
+    'IP-CIDR,255.255.255.255/32,DIRECT,no-resolve',
+    'IP-CIDR6,ff01::/16,DIRECT,no-resolve',
+    'IP-CIDR6,ff02::/16,DIRECT,no-resolve'
   ];
 
-  const managedHeadKeys = new Set(
-    managedPrefixRules.map(r => {
-      const p = r.split(',');
-      return `${p[0]},${p[1]}`;
-    })
-  );
-
+  const ruleKey = r => {
+    if (r.startsWith('AND,')) return r.toLowerCase();
+    const p = r.split(',');
+    return p.length >= 2 ? `${p[0]},${p[1]}` : r;
+  };
+  const managedKeys = new Set(managedPrefixRules.map(ruleKey));
   const rawRules = Array.isArray(config['rules']) ? config['rules'] : [];
   const keptTailRules = [];
+  let hasMatch = false;
   for (const r of rawRules) {
     if (typeof r !== 'string') continue;
-    const parts = r.split(',');
-    const key = parts.length >= 2 ? `${parts[0]},${parts[1]}` : '';
-    if (managedHeadKeys.has(key)) continue;
+    if (managedKeys.has(ruleKey(r))) continue;
+    if (r.startsWith('MATCH,')) {
+      hasMatch = true;
+      keptTailRules.push(`MATCH,${HOST_EXIT}`);
+      continue;
+    }
     keptTailRules.push(r);
+  }
+  if (!hasMatch) {
+    keptTailRules.push(`MATCH,${HOST_EXIT}`);
   }
   config['rules'] = [...managedPrefixRules, ...keptTailRules];
 
-  // 4. Dedicated local egress probe sub-rule & SOCKS5 listener (127.0.0.1:7896)
+  // 6. Dedicated local egress probe sub-rule & SOCKS5 listener (127.0.0.1:7896)
   const existingSubRules = (config['sub-rules'] && typeof config['sub-rules'] === 'object')
     ? config['sub-rules']
     : {};
   config['sub-rules'] = Object.assign({}, existingSubRules, {
     'host-claude-egress': [
-      `DOMAIN-SUFFIX,claude.ai,${GATE_GROUP}`,
-      `DOMAIN-SUFFIX,claude.com,${GATE_GROUP}`,
-      `DOMAIN-SUFFIX,claude.app,${GATE_GROUP}`,
-      `DOMAIN-SUFFIX,anthropic.com,${GATE_GROUP}`,
-      `DOMAIN-SUFFIX,claudeusercontent.com,${GATE_GROUP}`,
-      `DOMAIN-SUFFIX,claudemcpcontent.com,${GATE_GROUP}`,
+      ...CLAUDE_DOMAINS.map(d => `DOMAIN-SUFFIX,${d},${GATE_GROUP}`),
       `IP-CIDR,160.79.104.0/23,${GATE_GROUP},no-resolve`,
       `MATCH,${EXIT_GROUP}`
     ]

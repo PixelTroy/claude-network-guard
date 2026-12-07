@@ -1,0 +1,152 @@
+# Claude Network Guard — Mihomo / Clash Party TUN + DNS + Sniffer 通用基线模板
+#
+# 说明：
+# - 本文件仅包含内核级网络与 TUN/DNS 基线参数，不含任何代理节点或订阅链接。
+# - Clash Party 中可在「内核设置 / 覆写」对照此基线配置，或直接启用同仓
+#   clash/windows/host-claude-gate-override.js / clash/macos/host-claude-gate-override.js
+#   自动注入全部 TUN、Fake-IP DNS、防泄漏分流与 7896 探针参数。
+
+ipv6: false
+mode: rule
+mixed-port: 7890
+socks-port: 7891
+port: 7892
+allow-lan: false
+unified-delay: true
+tcp-concurrent: false
+log-level: info
+
+# 关键：必须设为 strict，确保 TUN 模式下 PROCESS-NAME / PROCESS-PATH-REGEX 精准命中
+find-process-mode: strict
+
+# 虚拟网卡（TUN）基线配置
+# - Windows：需在 Clash Party 左侧开启「虚拟网卡」并同意 UAC 管理员授权以加载 Wintun；
+#            同时配套 firewall/windows/scripts/enable_antidirect.ps1 会自动放行 mihomo*.exe 入站。
+# - macOS：  Clash Party 开启虚拟网卡授权后自动创建 utun 设备。
+tun:
+  enable: true
+  stack: gvisor
+  auto-route: true
+  auto-redirect: false
+  auto-detect-interface: true
+  dns-hijack:
+    - any:53
+  route-exclude-address: []
+  mtu: 1500
+  device: Mihomo
+
+# Fake-IP DNS 防泄漏配置
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  # 避开 /etc/hosts # BEGIN CLAUDE-GUARD 的 198.18.1.0/27 离线陷阱段
+  fake-ip-range: 198.18.128.1/17
+  use-hosts: false
+  use-system-hosts: false
+  respect-rules: false
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  proxy-server-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  # 默认 DoH 走代理出口（杜绝本地运营商 DNS 泄漏）
+  nameserver:
+    - https://1.1.1.1/dns-query#宿主机出口
+    - https://1.0.0.1/dns-query#宿主机出口
+  # 关键：Anthropic / Claude 域名 DNS 强制走「Claude-Chrome 保护出口」；国内主流域名走国内 DNS
+  nameserver-policy:
+    "+.claude.ai":
+      - https://1.1.1.1/dns-query#Claude-Chrome 保护出口
+      - https://1.0.0.1/dns-query#Claude-Chrome 保护出口
+    "+.claude.com":
+      - https://1.1.1.1/dns-query#Claude-Chrome 保护出口
+      - https://1.0.0.1/dns-query#Claude-Chrome 保护出口
+    "+.claude.app":
+      - https://1.1.1.1/dns-query#Claude-Chrome 保护出口
+      - https://1.0.0.1/dns-query#Claude-Chrome 保护出口
+    "+.anthropic.com":
+      - https://1.1.1.1/dns-query#Claude-Chrome 保护出口
+      - https://1.0.0.1/dns-query#Claude-Chrome 保护出口
+    "+.claudeusercontent.com":
+      - https://1.1.1.1/dns-query#Claude-Chrome 保护出口
+      - https://1.0.0.1/dns-query#Claude-Chrome 保护出口
+    "+.claudemcpcontent.com":
+      - https://1.1.1.1/dns-query#Claude-Chrome 保护出口
+      - https://1.0.0.1/dns-query#Claude-Chrome 保护出口
+    "+.local": [system]
+    "+.localhost": [system]
+    "+.home.arpa": [system]
+    "+.weixin.qq.com": [223.5.5.5, 119.29.29.29]
+    "+.qq.com": [223.5.5.5, 119.29.29.29]
+    "+.feishu.cn": [223.5.5.5, 119.29.29.29]
+    "+.dingtalk.com": [223.5.5.5, 119.29.29.29]
+    "+.baidu.com": [223.5.5.5, 119.29.29.29]
+    "+.taobao.com": [223.5.5.5, 119.29.29.29]
+    "+.jd.com": [223.5.5.5, 119.29.29.29]
+    "+.bilibili.com": [223.5.5.5, 119.29.29.29]
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+    - "localhost.ptlogin2.qq.com"
+    - "time.*.com"
+    - "time.*.gov"
+    - "time.*.edu.cn"
+    - "time.*.apple.com"
+    - "time-ios.apple.com"
+    - "time1.*.com"
+    - "time2.*.com"
+    - "time3.*.com"
+    - "time4.*.com"
+    - "time5.*.com"
+    - "time6.*.com"
+    - "time7.*.com"
+    - "ntp.*.com"
+    - "ntp1.*.com"
+    - "ntp2.*.com"
+    - "ntp3.*.com"
+    - "ntp4.*.com"
+    - "ntp5.*.com"
+    - "ntp6.*.com"
+    - "ntp7.*.com"
+    - "*.time.edu.cn"
+    - "*.ntp.org.cn"
+    - "+.pool.ntp.org"
+    - "time.windows.com"
+    - "*.msftconnecttest.com"
+    - "*.msftncsi.com"
+    - "+.market.xiaomi.com"
+
+# 域名嗅探（确保纯 IP / hosts 陷阱 / TUN 流量还原 SNI 域名并精准命中门禁）
+sniffer:
+  enable: true
+  parse-pure-ip: true
+  force-dns-mapping: true
+  override-destination: false
+  sniff:
+    HTTP:
+      ports: [80, 443]
+      override-destination: false
+    TLS:
+      ports: [443]
+      override-destination: true
+  skip-domain:
+    - "+.push.apple.com"
+  skip-dst-address:
+    - 91.105.192.0/23
+    - 91.108.4.0/22
+    - 91.108.8.0/21
+    - 91.108.16.0/21
+    - 91.108.56.0/22
+    - 95.161.64.0/20
+    - 149.154.160.0/20
+    - 185.76.151.0/24
+    - 2001:67c:4e8::/48
+    - 2001:b28:f23c::/47
+    - 2001:b28:f23f::/48
+    - 2a0a:f280:203::/48
+
+profile:
+  store-selected: true
+  store-fake-ip: true
