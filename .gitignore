@@ -1,0 +1,26 @@
+# Local personal configs & secrets (NEVER commit!)
+config.local.json
+*.local.json
+*.local.yaml
+*.local.yml
+payload/
+profiles/
+backups/
+backups-*/
+*.sub.yaml
+*.secret*
+.env
+.env.*
+
+# OS & build artifacts
+.DS_Store
+Thumbs.db
+*.log
+*.zip
+*.exe
+*.msi
+*.dmg
+*.app/
+__pycache__/
+*.pyc
+.pytest_cache/

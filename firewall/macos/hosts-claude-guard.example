@@ -1,0 +1,20 @@
+# BEGIN CLAUDE-GUARD
+198.18.1.1 claude.ai
+198.18.1.2 www.claude.ai
+198.18.1.3 api.claude.ai
+198.18.1.4 claude.com
+198.18.1.5 www.claude.com
+198.18.1.6 claude.app
+198.18.1.7 anthropic.com
+198.18.1.8 www.anthropic.com
+198.18.1.9 api.anthropic.com
+198.18.1.10 console.anthropic.com
+198.18.1.11 docs.anthropic.com
+198.18.1.12 statsig.anthropic.com
+198.18.1.13 sentry.anthropic.com
+198.18.1.14 claudeusercontent.com
+198.18.1.15 claudemcpcontent.com
+fd7a:115c:a1de:1::1 claude.ai
+fd7a:115c:a1de:1::2 api.anthropic.com
+fd7a:115c:a1de:1::3 anthropic.com
+# END CLAUDE-GUARD
