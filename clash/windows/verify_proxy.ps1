@@ -46,16 +46,25 @@ if ($inet.ProxyEnable -eq 1) {
     Write-Host "[WARN] Windows 系统代理未开启（如启用了严格防直连防火墙，务必同时开启系统代理）" -ForegroundColor Yellow
 }
 
-# 5. Live egress probe via 7896 (0 Anthropic calls!) + IPv6 block verification
+# 5. Live egress probe via 7896 & 7890 (0 Anthropic calls!) + unified exit parity + IPv6 block verification
 Write-Host ""
-Write-Host "--- 连通性与 7896 真实出口核验（0 Anthropic 请求） ---" -ForegroundColor Cyan
+Write-Host "--- 连通性、单出口一致性（7890 vs 7896）与 IPv6 阻断核验（0 Anthropic 请求） ---" -ForegroundColor Cyan
 $curlExe = Get-Command curl.exe -ErrorAction SilentlyContinue
+$ip7896 = $null
+$ip7890 = $null
+
 if ($curlExe -and $p7896.TcpTestSucceeded) {
     $trace7896 = & curl.exe -4 -sS --max-time 8 --proxy "socks5h://127.0.0.1:7896" "https://www.cloudflare.com/cdn-cgi/trace" 2>&1
     if ($LASTEXITCODE -eq 0) {
-        $ipLine  = ($trace7896 -split "`n" | Where-Object { $_ -like "ip=*" } | Select-Object -First 1)
-        $locLine = ($trace7896 -split "`n" | Where-Object { $_ -like "loc=*" } | Select-Object -First 1)
+        $ipLineRaw  = ($trace7896 -split "`n" | Where-Object { $_ -like "ip=*" } | Select-Object -First 1)
+        $locLineRaw = ($trace7896 -split "`n" | Where-Object { $_ -like "loc=*" } | Select-Object -First 1)
+        $ipLine  = if ($ipLineRaw) { $ipLineRaw.Trim() } else { "" }
+        $locLine = if ($locLineRaw) { $locLineRaw.Trim() } else { "" }
+        $ip7896  = $ipLine -replace "^ip=", ""
         Write-Host ("[OK] 7896 实测「Claude-Chrome 保护出口」IPv4：$ipLine | $locLine") -ForegroundColor Green
+        if ($locLine -eq "loc=CN") {
+            Write-Host "[WARN] 检测到 7896 出口位于中国大陆 (loc=CN)，请立刻将「Claude-Chrome 保护出口」切为固定海外节点！" -ForegroundColor Yellow
+        }
     } else {
         Write-Host "[FAIL] 7896 探针失败：$trace7896" -ForegroundColor Red
     }
@@ -66,11 +75,26 @@ if ($curlExe -and $p7896.TcpTestSucceeded) {
     } else {
         Write-Host "[FAIL] 检测到 7896 IPv6 泄漏：$v6" -ForegroundColor Red
     }
-} elseif ($curlExe -and $p7890.TcpTestSucceeded) {
+}
+
+if ($curlExe -and $p7890.TcpTestSucceeded) {
     $trace7890 = & curl.exe -4 -sS --max-time 8 --proxy "http://127.0.0.1:7890" "https://www.cloudflare.com/cdn-cgi/trace" 2>&1
     if ($LASTEXITCODE -eq 0) {
-        $ipLine  = ($trace7890 -split "`n" | Where-Object { $_ -like "ip=*" } | Select-Object -First 1)
-        $locLine = ($trace7890 -split "`n" | Where-Object { $_ -like "loc=*" } | Select-Object -First 1)
-        Write-Host ("[OK] 7890 代理出口实测：$ipLine | $locLine") -ForegroundColor Green
+        $ipLine0Raw  = ($trace7890 -split "`n" | Where-Object { $_ -like "ip=*" } | Select-Object -First 1)
+        $locLine0Raw = ($trace7890 -split "`n" | Where-Object { $_ -like "loc=*" } | Select-Object -First 1)
+        $ipLine0  = if ($ipLine0Raw) { $ipLine0Raw.Trim() } else { "" }
+        $locLine0 = if ($locLine0Raw) { $locLine0Raw.Trim() } else { "" }
+        $ip7890   = $ipLine0 -replace "^ip=", ""
+        Write-Host ("[OK] 7890 宿主机默认混合代理 IPv4：$ipLine0 | $locLine0") -ForegroundColor Green
+    } else {
+        Write-Host "[FAIL] 7890 代理探针失败：$trace7890" -ForegroundColor Red
+    }
+}
+
+if ($ip7896 -and $ip7890) {
+    if ($ip7896 -eq $ip7890) {
+        Write-Host "[OK] 7890 与 7896 出口 IP 一致（$ip7896），宿主机统一出口集中控制已生效" -ForegroundColor Green
+    } else {
+        Write-Host "[WARN] 7890（$ip7890）与 7896（$ip7896）出口 IP 不一致！请确认 Clash Party 已启用最新版 host-claude-gate-override.js 并重载配置" -ForegroundColor Yellow
     }
 }

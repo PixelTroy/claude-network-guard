@@ -51,10 +51,10 @@ dns:
   proxy-server-nameserver:
     - 223.5.5.5
     - 119.29.29.29
-  # 默认 DoH 走代理出口（杜绝本地运营商 DNS 泄漏）
+  # 默认 DoH 统一走「Claude-Chrome 保护出口」（单出口集中控制，杜绝本地运营商 DNS 泄漏与出口漂移）
   nameserver:
-    - https://1.1.1.1/dns-query#宿主机出口
-    - https://1.0.0.1/dns-query#宿主机出口
+    - https://1.1.1.1/dns-query#Claude-Chrome 保护出口
+    - https://1.0.0.1/dns-query#Claude-Chrome 保护出口
   # 关键：Anthropic / Claude 域名 DNS 强制走「Claude-Chrome 保护出口」；国内主流域名走国内 DNS
   nameserver-policy:
     "+.claude.ai":

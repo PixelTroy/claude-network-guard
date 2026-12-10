@@ -1,18 +1,21 @@
 // Claude Network Guard — Clash Party JavaScript Override (macOS)
 // Generic & sanitized: works with ANY Clash subscription without hardcoding personal node names.
-// Preserves optional VM groups ('VM 保护出口', 'VM Claude 门禁', 127.0.0.1:7895) if already present.
+// Preserves optional VM/GitHub groups ('VM 保护出口', 'VM Claude 门禁', 'GitHub 出口', 127.0.0.1:7895) if already present.
 //
 // Guarantees:
 // 1. Enforces find-process-mode=strict, TUN baseline (gvisor, auto-route, dns-hijack), IPv6 off,
-//    Fake-IP DNS (198.18.128.1/17) with Anthropic DoH pinned to 'Claude-Chrome 保护出口', and TLS sniffer.
-// 2. Ensures zero-DIRECT protected selectors ('宿主机出口', 'Codex 出口', 'Gemini 出口',
-//    'Claude-Chrome 保护出口') and kill-switch '宿主机 Claude 门禁' (['Claude-Chrome 保护出口', 'REJECT']).
-// 3. Routes Anthropic/Claude domains, CIDRs, and macOS Claude.app / claude-code through
-//    '宿主机 Claude 门禁'; keeps Chrome non-Claude tabs on 'Claude-Chrome 保护出口';
-//    routes domestic apps/domains DIRECT and blocks WeChat/WeMeet public IPv6 to prevent freezes.
+//    Fake-IP DNS (198.18.128.1/17) with default & Anthropic DoH unified on 'Claude-Chrome 保护出口', and TLS sniffer.
+// 2. Unified single host exit (centralized control): retires legacy standalone '宿主机出口', pins
+//    'Claude-Chrome 保护出口' at #1 and '宿主机 Claude 门禁' (['Claude-Chrome 保护出口', 'REJECT']) at #2
+//    in both proxy-groups and GLOBAL.proxies (Clash Party UI order), while preserving all other groups.
+// 3. Browser & traffic division:
+//    - Firefox -> pure DIRECT at rule #1 (recommended daily self-use domestic/intranet browser; NEVER open Claude in Firefox).
+//    - Anthropic/Claude domains, CIDRs, and macOS Claude.app / claude-code -> '宿主机 Claude 门禁'.
+//    - Chrome & Safari (placed AFTER Claude gate & LAN rules) -> 'Claude-Chrome 保护出口' (unaffected when gate is locked).
+//    - Domestic apps/domains -> DIRECT (with WeChat/WeMeet public IPv6 blocked); all remaining traffic (MATCH) -> 'Claude-Chrome 保护出口'.
 // 4. Adds isolated local SOCKS5 egress probe 127.0.0.1:7896 (sub-rule 'host-claude-egress').
 function main(config) {
-  const HOST_EXIT = '宿主机出口';
+  const LEGACY_HOST_EXIT = '宿主机出口';
   const CODEX_EXIT = 'Codex 出口';
   const GEMINI_EXIT = 'Gemini 出口';
   const EXIT_GROUP = 'Claude-Chrome 保护出口';
@@ -74,29 +77,46 @@ function main(config) {
     device: prevTun['device'] || 'utun198'
   });
 
-  // 2. Deduplicate existing proxy-groups while preserving user's own subscription & optional VM groups
+  // 2. Deduplicate existing proxy-groups, retire legacy '宿主机出口', and pin #1/#2 for Clash Party UI
   const rawGroups = Array.isArray(config['proxy-groups']) ? config['proxy-groups'] : [];
   const seenNames = new Set();
-  const groups = [];
+  const dedupedGroups = [];
   for (const g of rawGroups) {
     if (!g || !g.name || seenNames.has(g.name)) continue;
     seenNames.add(g.name);
-    groups.push(g);
+    dedupedGroups.push(g);
   }
 
   const allProxies = Array.isArray(config['proxies']) ? config['proxies'] : [];
   const validProxyNames = allProxies.map(p => p && p.name).filter(Boolean);
   const directTokens = new Set(['DIRECT', '🎯 本地直连', '🎯 全球直连']);
-  const managedGroupNames = new Set([HOST_EXIT, CODEX_EXIT, GEMINI_EXIT, EXIT_GROUP, GATE_GROUP]);
+  const managedGroupNames = new Set([LEGACY_HOST_EXIT, CODEX_EXIT, GEMINI_EXIT, EXIT_GROUP, GATE_GROUP]);
 
-  const primaryCandidateNames = [HOST_EXIT, '🔰 节点选择', 'Proxy', 'PROXY', '节点选择'];
-  const primary = groups.find(g => primaryCandidateNames.includes(g.name) && Array.isArray(g.proxies));
-  const baseChoices = (primary ? primary.proxies : validProxyNames).filter(
-    n => n && !directTokens.has(n) && n !== 'REJECT' && n !== 'REJECT-DROP' && !managedGroupNames.has(n)
-  );
+  const primaryCandidateNames = [EXIT_GROUP, LEGACY_HOST_EXIT, '🔰 节点选择', 'Proxy', 'PROXY', '节点选择'];
+  let baseChoices = [];
+  for (const cand of primaryCandidateNames) {
+    const grp = dedupedGroups.find(g => g.name === cand && Array.isArray(g.proxies));
+    if (!grp) continue;
+    const filtered = grp.proxies.filter(
+      n => n && !directTokens.has(n) && n !== 'REJECT' && n !== 'REJECT-DROP' && !managedGroupNames.has(n)
+    );
+    if (filtered.length > 0) {
+      baseChoices = filtered;
+      break;
+    }
+  }
+  if (baseChoices.length === 0) {
+    baseChoices = validProxyNames.filter(
+      n => n && !directTokens.has(n) && n !== 'REJECT' && n !== 'REJECT-DROP' && !managedGroupNames.has(n)
+    );
+  }
   const fallbackChoices = baseChoices.length ? [...baseChoices] : ['REJECT'];
 
-  for (const gName of [HOST_EXIT, CODEX_EXIT, GEMINI_EXIT, EXIT_GROUP]) {
+  // Retire standalone '宿主机出口' so the whole host shares one unified exit ('Claude-Chrome 保护出口')
+  const groups = dedupedGroups.filter(g => g.name !== LEGACY_HOST_EXIT);
+
+  const newlyCreatedAux = [];
+  for (const gName of [EXIT_GROUP, CODEX_EXIT, GEMINI_EXIT]) {
     let grp = groups.find(g => g.name === gName);
     if (!grp) {
       grp = {
@@ -105,10 +125,16 @@ function main(config) {
         proxies: [...fallbackChoices],
         'empty-fallback': 'REJECT'
       };
-      groups.unshift(grp);
+      if (gName === EXIT_GROUP) {
+        groups.unshift(grp);
+      } else {
+        newlyCreatedAux.push(grp);
+      }
     } else {
       if (Array.isArray(grp.proxies)) {
-        grp.proxies = grp.proxies.filter(n => n && !directTokens.has(n));
+        grp.proxies = grp.proxies.filter(
+          n => n && !directTokens.has(n) && n !== LEGACY_HOST_EXIT && n !== gName && n !== GATE_GROUP
+        );
       }
       if (!Array.isArray(grp.proxies) || grp.proxies.length === 0) {
         grp.proxies = [...fallbackChoices];
@@ -117,34 +143,80 @@ function main(config) {
     }
   }
 
+  // Ensure '宿主机 Claude 门禁' kill-switch exists with fixed ['Claude-Chrome 保护出口', 'REJECT']
   const gateGroupObj = {
     name: GATE_GROUP,
     type: 'select',
     proxies: [EXIT_GROUP, 'REJECT'],
     'empty-fallback': 'REJECT'
   };
-  const existingGateIdx = groups.findIndex(g => g.name === GATE_GROUP);
-  if (existingGateIdx >= 0) {
-    groups[existingGateIdx] = gateGroupObj;
-  } else {
-    const exitIdx = groups.findIndex(g => g.name === EXIT_GROUP);
-    groups.splice(exitIdx >= 0 ? exitIdx + 1 : 0, 0, gateGroupObj);
-  }
 
-  const noDirectGroups = new Set([HOST_EXIT, CODEX_EXIT, GEMINI_EXIT, EXIT_GROUP, 'VM 保护出口']);
-  for (const g of groups) {
+  // Pin #1 'Claude-Chrome 保护出口', #2 '宿主机 Claude 门禁', preserve relative order of all other groups (incl. optional VM/GitHub)
+  const exitGroupObj = groups.find(g => g.name === EXIT_GROUP);
+  const globalGroupObj = groups.find(g => g.name === 'GLOBAL');
+  const otherGroups = groups.filter(
+    g => g.name !== EXIT_GROUP && g.name !== GATE_GROUP && g.name !== 'GLOBAL'
+  );
+  const orderedGroups = [
+    exitGroupObj,
+    gateGroupObj,
+    ...newlyCreatedAux,
+    ...otherGroups,
+    ...(globalGroupObj ? [globalGroupObj] : [])
+  ];
+
+  const noDirectGroups = new Set([CODEX_EXIT, GEMINI_EXIT, EXIT_GROUP, 'VM 保护出口']);
+  for (const g of orderedGroups) {
     if (g.name !== 'GLOBAL') {
       g['empty-fallback'] = 'REJECT';
     }
-    if (noDirectGroups.has(g.name) && Array.isArray(g.proxies)) {
-      g.proxies = g.proxies.filter(n => n && !directTokens.has(n));
+    if (Array.isArray(g.proxies)) {
+      const cleaned = [];
+      const seen = new Set();
+      for (const item of g.proxies) {
+        if (!item) continue;
+        const mapped = item === LEGACY_HOST_EXIT ? EXIT_GROUP : item;
+        if (mapped === g.name) continue;
+        if (noDirectGroups.has(g.name) && directTokens.has(mapped)) continue;
+        if (seen.has(mapped)) continue;
+        seen.add(mapped);
+        cleaned.push(mapped);
+      }
+      g.proxies = cleaned.length ? cleaned : ['REJECT'];
     }
   }
-  config['proxy-groups'] = groups;
 
-  // 3. Anti-DNS-leak Fake-IP configuration (pinned Anthropic DoH + domestic DNS split)
+  // Keep GLOBAL.proxies group order aligned so Clash Party UI shows #1 Exit and #2 Gate at the very top
+  if (globalGroupObj && Array.isArray(globalGroupObj.proxies)) {
+    const orderedNonGlobalNames = orderedGroups
+      .filter(g => g.name !== 'GLOBAL')
+      .map(g => g.name);
+    const groupNameSet = new Set(orderedNonGlobalNames);
+    const nonGroupEntries = [];
+    const seenLeaf = new Set();
+    for (const p of globalGroupObj.proxies) {
+      if (!p || p === LEGACY_HOST_EXIT || groupNameSet.has(p) || seenLeaf.has(p)) continue;
+      seenLeaf.add(p);
+      nonGroupEntries.push(p);
+    }
+    globalGroupObj.proxies = [...orderedNonGlobalNames, ...nonGroupEntries];
+  }
+  config['proxy-groups'] = orderedGroups;
+
+  // 3. Anti-DNS-leak Fake-IP configuration (default + Anthropic DoH unified on EXIT_GROUP; domestic DNS split)
   const prevDns = (config['dns'] && typeof config['dns'] === 'object') ? config['dns'] : {};
-  const nsPolicy = Object.assign({}, prevDns['nameserver-policy'] || {});
+  const nsPolicy = {};
+  for (const [k, v] of Object.entries(prevDns['nameserver-policy'] || {})) {
+    if (Array.isArray(v)) {
+      nsPolicy[k] = v.map(item =>
+        typeof item === 'string' ? item.replace(`#${LEGACY_HOST_EXIT}`, `#${EXIT_GROUP}`) : item
+      );
+    } else if (typeof v === 'string') {
+      nsPolicy[k] = v.replace(`#${LEGACY_HOST_EXIT}`, `#${EXIT_GROUP}`);
+    } else {
+      nsPolicy[k] = v;
+    }
+  }
   for (const d of DOMESTIC_DOMAINS) {
     nsPolicy[`+.${d}`] = ['223.5.5.5', '119.29.29.29'];
   }
@@ -167,8 +239,8 @@ function main(config) {
     'default-nameserver': ['223.5.5.5', '119.29.29.29'],
     'proxy-server-nameserver': ['223.5.5.5', '119.29.29.29'],
     nameserver: [
-      `https://1.1.1.1/dns-query#${HOST_EXIT}`,
-      `https://1.0.0.1/dns-query#${HOST_EXIT}`
+      `https://1.1.1.1/dns-query#${EXIT_GROUP}`,
+      `https://1.0.0.1/dns-query#${EXIT_GROUP}`
     ],
     'nameserver-policy': nsPolicy,
     'fake-ip-filter': [
@@ -200,9 +272,10 @@ function main(config) {
     ]
   });
 
-  // 5. Hardened macOS routing rules
+  // 5. Hardened macOS routing rules (Firefox Direct -> Claude Gate -> Local/LAN -> Claude/Chrome/Safari/AI -> WeChat IPv6 Block -> Domestic Direct -> MATCH EXIT_GROUP)
   const managedPrefixRules = [
     'PROCESS-NAME-REGEX,(?i)^firefox$,DIRECT',
+    'PROCESS-PATH-REGEX,^(/Users/[^/]+)?/Applications/Firefox[.]app/.*$,DIRECT',
     ...CLAUDE_DOMAINS.map(d => `DOMAIN-SUFFIX,${d},${GATE_GROUP}`),
     `IP-CIDR,160.79.104.0/23,${GATE_GROUP},no-resolve`,
     `IP-CIDR,198.18.1.0/27,${GATE_GROUP},no-resolve`,
@@ -224,6 +297,8 @@ function main(config) {
     `PROCESS-PATH-REGEX,.*/Application Support/Claude/claude-code(-spare)?/.*$,${GATE_GROUP}`,
     `PROCESS-NAME-REGEX,^Google Chrome.*$,${EXIT_GROUP}`,
     `PROCESS-PATH-REGEX,^(/Users/[^/]+)?/Applications/Google Chrome[.]app/.*$,${EXIT_GROUP}`,
+    `PROCESS-NAME,Safari,${EXIT_GROUP}`,
+    `PROCESS-PATH-REGEX,^/((System/)?Applications/Safari[.]app|System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari[.]app)/.*$,${EXIT_GROUP}`,
     `PROCESS-NAME-REGEX,(?i)^Gemini.*$,${GEMINI_EXIT}`,
     `PROCESS-NAME-REGEX,(?i)^(ChatGPT|Codex).*$,${CODEX_EXIT}`,
     'AND,((IP-CIDR6,2000::/3,no-resolve),(PROCESS-NAME-REGEX,(?i)^(WeChat|Weixin|WeApp).*$)),REJECT',
@@ -247,10 +322,11 @@ function main(config) {
     'IP-CIDR6,ff02::/16,DIRECT,no-resolve'
   ];
 
+  const legacyTargetRe = new RegExp(`,${LEGACY_HOST_EXIT}(?=,|$)`, 'g');
   const ruleKey = r => {
     if (r.startsWith('AND,')) return r.toLowerCase();
     const p = r.split(',');
-    return p.length >= 2 ? `${p[0]},${p[1]}` : r;
+    return p.length >= 2 ? `${p[0]},${p[1]}`.toLowerCase() : r.toLowerCase();
   };
   const managedKeys = new Set(managedPrefixRules.map(ruleKey));
   const rawRules = Array.isArray(config['rules']) ? config['rules'] : [];
@@ -261,20 +337,25 @@ function main(config) {
     if (managedKeys.has(ruleKey(r))) continue;
     if (r.startsWith('MATCH,')) {
       hasMatch = true;
-      keptTailRules.push(`MATCH,${HOST_EXIT}`);
+      keptTailRules.push(`MATCH,${EXIT_GROUP}`);
       continue;
     }
-    keptTailRules.push(r);
+    keptTailRules.push(r.replace(legacyTargetRe, `,${EXIT_GROUP}`));
   }
   if (!hasMatch) {
-    keptTailRules.push(`MATCH,${HOST_EXIT}`);
+    keptTailRules.push(`MATCH,${EXIT_GROUP}`);
   }
   config['rules'] = [...managedPrefixRules, ...keptTailRules];
 
   // 6. Dedicated local egress probe sub-rule & SOCKS5 listener (127.0.0.1:7896)
-  const existingSubRules = (config['sub-rules'] && typeof config['sub-rules'] === 'object')
-    ? config['sub-rules']
-    : {};
+  const existingSubRules = {};
+  if (config['sub-rules'] && typeof config['sub-rules'] === 'object') {
+    for (const [k, list] of Object.entries(config['sub-rules'])) {
+      existingSubRules[k] = Array.isArray(list)
+        ? list.map(item => (typeof item === 'string' ? item.replace(legacyTargetRe, `,${EXIT_GROUP}`) : item))
+        : list;
+    }
+  }
   config['sub-rules'] = Object.assign({}, existingSubRules, {
     'host-claude-egress': [
       ...CLAUDE_DOMAINS.map(d => `DOMAIN-SUFFIX,${d},${GATE_GROUP}`),

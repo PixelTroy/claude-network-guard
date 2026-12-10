@@ -4,17 +4,19 @@
 
 ---
 
-## 1. 保护出口策略组（Protected Exit Selector）
+## 1. 保护出口策略组（Protected Exit Selector / 宿主机统一单出口）
 
 - **标准组名**：`Claude-Chrome 保护出口`（类型：`select`）
+- **界面排序**：在 `proxy-groups` 与 `GLOBAL.proxies` 中均置顶为 **第 1 位**（取消旧版单独的 `宿主机出口`，避免两边选线不一致）
 - **不变式**：
   - 选项列表中**绝不包含** `DIRECT`、`🎯 本地直连` 等直连策略；
   - 设置 `empty-fallback: REJECT`；
-  - Google Chrome 的非 Anthropic 通用流量命中本组，因此熔断 Claude 时不会打断 Chrome 中的其他网页。
+  - 宿主机默认海外兜底规则（`MATCH`）、默认与 Anthropic DoH DNS、Google Chrome（及 macOS Safari）的非 Anthropic 通用流量均统一命中本组，因此熔断 Claude 时不会打断浏览器中的其他网页，且宿主机默认代理 `7890` 与探针 `7896` 始终共享同一出口。
 
 ## 2. 宿主机熔断门禁策略组（Host Kill-Switch Gate）
 
 - **标准组名**：`宿主机 Claude 门禁`（类型：`select`）
+- **界面排序**：在 `proxy-groups` 与 `GLOBAL.proxies` 中均固定为 **第 2 位**（紧邻 `Claude-Chrome 保护出口`）
 - **固定选项**：`['Claude-Chrome 保护出口', 'REJECT']`
 - **不变式**：
   - 放行态：`now == "Claude-Chrome 保护出口"`；
@@ -29,13 +31,16 @@
 - **绑定子规则**：`sub-rules['host-claude-egress']`
   - Anthropic 域名与 `160.79.104.0/23` → `宿主机 Claude 门禁`
   - `MATCH` → `Claude-Chrome 保护出口`
-- **用途**：上层 switcher 通过 `socks5h://127.0.0.1:7896` 访问 `https://www.cloudflare.com/cdn-cgi/trace`（兜底 `1.1.1.1/cdn-cgi/trace` / `api.ipify.org`）和 `https://api6.ipify.org`，以 **0 Anthropic 请求** 精准验证真实出站 IPv4、地区与 IPv6 阻断状态。
+- **用途**：上层 switcher 通过 `socks5h://127.0.0.1:7896` 访问 `https://www.cloudflare.com/cdn-cgi/trace`（兜底 `1.1.1.1/cdn-cgi/trace` / `api.ipify.org`）和 `https://api6.ipify.org`，以 **0 Anthropic 请求** 精准验证真实出站 IPv4、地区与 IPv6 阻断状态；常态放行下，`127.0.0.1:7890` 与 `127.0.0.1:7896` 的实测出站 IPv4 应完全一致。
 
-## 4. TUN、DNS 与防直连双保险（详见 `docs/tun-and-dns.md`）
+## 4. TUN、DNS、浏览器分工与防直连双保险（详见 `docs/tun-and-dns.md`）
 
 - **TUN + DNS 基线**：
   - `find-process-mode: strict`、`tun`（`gvisor` + `auto-route: true` + `dns-hijack: [any:53]`）、`ipv6: false`；
-  - `dns.enhanced-mode: fake-ip`、`dns.fake-ip-range: 198.18.128.1/17`、Anthropic 6 个域名 DoH 经 `nameserver-policy` 绑定 `#Claude-Chrome 保护出口`；
+  - `dns.enhanced-mode: fake-ip`、`dns.fake-ip-range: 198.18.128.1/17`、`use-hosts: false`；默认 DoH 与 Anthropic 6 个域名 DoH 均统一绑定 `#Claude-Chrome 保护出口`；
+- **浏览器规则顺序不变式**：
+  - **Firefox**（`firefox` / `firefox.exe`）位于规则最顶部指向 `DIRECT`，作为纯直连日常自用浏览器（严禁打开 Claude）；
+  - **Claude 域名/IP 门禁与局域网 `DIRECT`** 必须位于 `Chrome` 与 `macOS Safari` 进程规则之前，防止浏览器通用规则抢跑绕过 `宿主机 Claude 门禁`；
 - **Clash Party MCP（推荐开启）**：
   - `mihomo-party/config.yaml` 中的 `mcpEnabled: true`、`mcpPort`（默认 `28765`）、`mcpToken`；
   - Switcher 优先通过 MCP `mihomoChangeProxy` 切策略组（UI 实时刷新高亮），失败回落 Mihomo 底层 IPC（macOS Unix Socket / Windows Named Pipe）。

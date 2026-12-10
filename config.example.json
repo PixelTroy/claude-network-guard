@@ -1,16 +1,17 @@
 {
-  "_comment": "复制为 config.local.json（已被 .gitignore 忽略），按你的 Clash 订阅填写策略组名称",
+  "_comment": "复制为 config.local.json（已被 .gitignore 忽略），按你的 Clash 订阅填写策略组名称（宿主机与 Claude/Chrome 已统一由 Claude-Chrome 保护出口 集中控制）",
   "hostExitGroup": "Claude-Chrome 保护出口",
   "hostGateGroup": "宿主机 Claude 门禁",
   "probePort": 7896,
   "localMixedPort": 7890,
   "sourceSelectorCandidates": [
+    "Claude-Chrome 保护出口",
     "宿主机出口",
     "🔰 节点选择",
-    "Proxy"
+    "Proxy",
+    "节点选择"
   ],
   "extraNoDirectGroups": [
-    "宿主机出口",
     "Codex 出口",
     "Gemini 出口"
   ]
