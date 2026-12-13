@@ -102,7 +102,53 @@
 
 ---
 
-## 6. 平台开启与验收核对
+## 6. 进阶高可用：同一固定出口 IP 的「直连 + 中转前置」主备 `fallback`
+
+如果你的某个固定海外出口节点（例如自建家宽/独享 VPS）平时用国内宽带直连延迟很低，但晚高峰偶尔会出现 15~40 秒跨境丢包超时，可以给它加一条经专线机场中转的 `dialer-proxy` 备线，并用 Mihomo 的 `type: fallback` 组自动容灾。
+
+### 6.1 脱敏配置示例（写在自己的订阅或本地私有覆写中，勿提交公共仓库）
+
+```yaml
+proxies:
+  - name: NodeA-Direct
+    type: vless
+    server: 203.0.113.10
+    port: 443
+    # ... 你的直连节点参数 ...
+    udp: false
+
+  - name: NodeA-Via-Relay
+    type: vless
+    server: 203.0.113.10       # 必须与 NodeA-Direct 指向完全相同的最终出口 IP！
+    port: 443
+    # ... 相同的节点参数 ...
+    udp: false
+    dialer-proxy: Relay-Select # 经你的中转机场前置组转发
+
+proxy-groups:
+  - name: NodeA-HA
+    type: fallback
+    proxies:
+      - NodeA-Direct           # 优先直连
+      - NodeA-Via-Relay        # 直连超时自动切中转，最终落地仍是 203.0.113.10
+    url: https://www.gstatic.com/generate_204
+    interval: 30
+    timeout: 3000
+    lazy: false
+    empty-fallback: REJECT
+```
+
+然后把 `NodeA-HA` 放进 `Claude-Chrome 保护出口` 的候选列表即可（若配合 `claude-account-switcher`，在本地 `presets.json` 中把对应账号的 `clashGroup` 指向 `NodeA-HA`）。
+
+### 6.2 为什么安全 & 必须遵守的两条红线
+
+- **为什么不会串号**：`NodeA-Direct` 与 `NodeA-Via-Relay` 的差异只是前半段传输路径不同，最终到达 Anthropic/Claude 看到的**出口 IPv4 完全一致**；配合 `claude-account-switcher` 时，即便故障切换触发链路变更，账号管家在 1 秒内经 `7896` 复测确认出口 IP 不变后会自动无缝放行。
+- ⚠️ **红线 1（严禁跨 IP 混组）**：**绝对不能**把不同出口 IP 的节点（例如家宽 A 和家宽 B）塞进同一个 `fallback` 组，否则主线一抖就会自动切到另一个 IP 造成同一账号跨 IP 串号。
+- ⚠️ **红线 2（保留 `empty-fallback: REJECT`）**：主备两条路万一同时不可用，必须硬拦截 `REJECT`，绝不回落 `DIRECT` 或其他出口组。
+
+---
+
+## 7. 平台开启与验收核对
 
 ### Windows 10 / 11
 1. 在 Clash Party 左侧打开 **虚拟网卡（TUN）** → UAC 弹窗点 **「是」**（软件以管理员重启生效）；

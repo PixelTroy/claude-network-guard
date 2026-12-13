@@ -82,7 +82,7 @@ claude-network-guard/
 2. **加载 Clash Party 门禁覆写脚本**
    - 在 Clash Party → **覆写** → 新建（或更新）JavaScript 覆写，粘贴 `clash/windows/host-claude-gate-override.js` 的内容并启用，随后在 Clash Party 内**重载/刷新配置**；
    - 到 **代理组** 页面确认顶部排序：**第 1 位为 `Claude-Chrome 保护出口`，第 2 位为 `宿主机 Claude 门禁`**（不再出现旧版单独的「宿主机出口」）；
-   - 为 `Claude-Chrome 保护出口` 选择你的固定海外家宽节点（不要选直连或频繁漂移的自动测速组），确认 `宿主机 Claude 门禁` 指向 `Claude-Chrome 保护出口`。
+   - 为 `Claude-Chrome 保护出口` 选择你的固定海外家宽节点（不要选直连或频繁漂移的自动测速组；若同一出口 IP 有直连 + 中转前置双链路，可按 [docs/tun-and-dns.md §6](docs/tun-and-dns.md) 建**单 IP 专属 `fallback` 主备组**），确认 `宿主机 Claude 门禁` 指向 `Claude-Chrome 保护出口`。
 3. **浏览器分工设置（推荐）**
    - 将 **Google Chrome** 设为系统默认浏览器，专用于 Claude 网页/OAuth 与海外站点；
    - 安装 **Firefox** 作为日常纯直连自用浏览器（访问国内网站、网银、公司内网），**切勿在 Firefox 打开或登录 Claude**。
